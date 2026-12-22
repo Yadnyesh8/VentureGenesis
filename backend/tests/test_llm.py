@@ -11,7 +11,7 @@ OK = {"choices": [{"message": {"content": '{"a": 1}'}}]}
 @pytest.fixture
 def calls(monkeypatch):
     """Two keyed providers, no throttle or pauses, and a log of what was sent."""
-    for name in ("GEMINI", "GROQ", "OPENROUTER", "FEATHERLESS"):
+    for name in ("GEMINI", "GROQ", "OPENROUTER"):
         monkeypatch.setattr(settings, f"{name}_API_KEY", "")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "g")
     monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "o")

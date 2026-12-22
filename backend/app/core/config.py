@@ -84,6 +84,8 @@ class Settings:
     ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
     # LLM providers. Any with a key set are used, in the order given in core/llm.py.
+    # LLM_PROVIDER names the one to try first.
+    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     GEMINI_RPM = int(os.getenv("GEMINI_RPM", "15"))
@@ -93,11 +95,6 @@ class Settings:
     OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free")
     OPENROUTER_RPM = int(os.getenv("OPENROUTER_RPM", "18"))
-    # Featherless (OpenAI-compatible). Set LLM_PROVIDER=featherless to try it first.
-    LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")
-    FEATHERLESS_API_KEY = os.getenv("FEATHERLESS_API_KEY", "")
-    FEATHERLESS_MODEL = os.getenv("FEATHERLESS_MODEL", "google/gemma-4-31B-it")
-    FEATHERLESS_BASE_URL = os.getenv("FEATHERLESS_BASE_URL", "https://api.featherless.ai/v1")
     # Clerk webhook signing secret (whsec_...) — verifies inbound user-sync events.
     CLERK_WEBHOOK_SIGNING_SECRET = os.getenv("CLERK_WEBHOOK_SIGNING_SECRET", "")
     PINECONE_API_KEY = os.getenv("PINECONE_API_KEY", "")

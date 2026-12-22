@@ -3,7 +3,7 @@
 Every reasoning agent calls a real model. Providers are tried in order and only those
 with a key configured take part, so one free tier running dry moves on to the next:
 
-    Groq -> OpenRouter -> Gemini -> Featherless
+    Groq -> OpenRouter -> Gemini
 
 LLM_PROVIDER (env) or config.json "llm.provider" picks which one goes first. If no key
 is set, or every candidate fails, an LLMError is raised and surfaced to the caller (the
@@ -37,7 +37,7 @@ class LLMError(RuntimeError):
 
 _last_good: tuple[str, str] | None = None
 
-_ORDER = ["groq", "openrouter", "gemini", "featherless"]
+_ORDER = ["groq", "openrouter", "gemini"]
 
 
 def _all_providers() -> dict[str, dict[str, Any]]:
@@ -52,7 +52,6 @@ def _all_providers() -> dict[str, dict[str, Any]]:
     # These models think before answering and the thinking counts against
     # max_tokens, so keep it short or the JSON gets cut off.
     low_effort = {"reasoning_effort": "low"}
-    feather = settings.FEATHERLESS_BASE_URL.rstrip("/")
     return {
         "gemini": {
             "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -86,16 +85,6 @@ def _all_providers() -> dict[str, dict[str, Any]]:
             "headers": {"HTTP-Referer": "http://localhost:3000", "X-Title": "VENTUREGENESIS"},
             "extras": json_mode,
             "rpm": settings.OPENROUTER_RPM,
-            "account_quota": True,
-        },
-        "featherless": {
-            "url": f"{feather}/chat/completions",
-            "key": settings.FEATHERLESS_API_KEY,
-            "key_env": "FEATHERLESS_API_KEY",
-            "models": [settings.FEATHERLESS_MODEL],
-            "headers": {},
-            "extras": {},  # doesn't take response_format; we parse tolerantly
-            "rpm": 18,
             "account_quota": True,
         },
     }
