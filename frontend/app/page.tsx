@@ -73,8 +73,8 @@ export default function Landing() {
             </h1>
 
             <p className="mt-8 max-w-xl text-base leading-relaxed text-text-mute sm:text-lg">
-              Enter your numbers once. Four trained models and nine reasoning agents run in a
-              single pass and hand back one board verdict.
+              Enter your numbers once. Four trained models score you right away, and nine
+              reasoning agents hand back one board verdict when you ask for it.
             </p>
 
             <div className="mt-10 flex flex-wrap items-center gap-3">

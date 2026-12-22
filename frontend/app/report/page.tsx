@@ -1,6 +1,6 @@
 "use client";
 import { useStore } from "@/lib/store";
-import { Card, PageHeader, fmtMoney, fmtPct } from "@/components/ui";
+import { Card, ErrorBox, PageHeader, fmtMoney, fmtPct } from "@/components/ui";
 import AgentPipeline from "@/components/AgentPipeline";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Cell, LabelList,
@@ -24,7 +24,7 @@ const today = () => new Date().toLocaleDateString("en-US", { year: "numeric", mo
 const gColor = (s: number) => (s >= 75 ? RC.good : s >= 45 ? RC.aqua : RC.bad);
 
 export default function ReportPage() {
-  const { metrics, board, analysis, prewarm } = useStore();
+  const { metrics, board, analysis, runBoard } = useStore();
   const report = board.report;
   const decision = board.decision;
   const running = analysis.status === "running";
@@ -34,14 +34,15 @@ export default function ReportPage() {
       <div className="no-print">
         <PageHeader
           title="Executive Report"
-          desc="Compiled from your board analysis — every agent already ran during launch."
+          desc="Compiled from your board analysis. If the board has not met yet, generating the report convenes it, which takes a few minutes."
           action={
             <div className="flex gap-2">
-              <button className="btn" onClick={prewarm} disabled={running}>{running ? "Compiling…" : report ? "Re-run" : "Generate report"}</button>
+              <button className="btn" onClick={runBoard} disabled={running}>{running ? "Compiling…" : report ? "Re-run" : "Generate report"}</button>
               {report && <button className="btn-ghost" onClick={() => window.print()}>Download PDF</button>}
             </div>
           }
         />
+        {analysis.status === "error" && <ErrorBox error={analysis.error || "The board could not finish."} onRetry={runBoard} />}
         {board.steps.length > 0 && !report && <Card><AgentPipeline steps={board.steps} /></Card>}
         {!report && board.steps.length === 0 && (
           <Card><div className="text-text-dim text-sm">Click "Generate report" to run all agents and compile your executive document.</div></Card>

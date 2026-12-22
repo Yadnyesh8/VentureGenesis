@@ -15,6 +15,8 @@ from app.agents.intelligence import spinout as spinout_intel
 from app.agents.intelligence import causal as causal_intel
 from app.agents.ml import voi as voi_ml
 from app.agents.ml import causal as causal_ml
+from app.agents.ml import agi_exposure as agi_ml
+from app.agents.ml import spinout as spinout_ml
 from app.agents.startup_understanding import understand
 from app.agents import idea_validation
 from app.core import llm
@@ -223,6 +225,13 @@ def api_voi(ref: VOIRequest, db: Session = Depends(get_db)):
     return {"ok": True, "data": result}
 
 
+@router.post("/agi/exposure")
+def api_agi_exposure(ref: AGIRequest, db: Session = Depends(get_db)):
+    """The computed half of the AGI Pre-Conditioner. No model call, so it is instant."""
+    m = resolve_metrics(ref, db)
+    return {"ok": True, "data": agi_ml.assess(m, ref.moats)}
+
+
 @router.post("/agi")
 def api_agi(ref: AGIRequest, db: Session = Depends(get_db)):
     """AGI Pre-Conditioner: AGI-resistance score + milestone breakage + redesigns."""
@@ -237,6 +246,13 @@ def api_agi(ref: AGIRequest, db: Session = Depends(get_db)):
         except Exception:
             db.rollback()
     return {"ok": True, "data": result}
+
+
+@router.post("/spinout/assess")
+def api_spinout_assess(req: SpinoutRequest):
+    """The computed half of the spin-out evaluation. No model call, so it is instant."""
+    metrics = req.metrics.model_dump() if req.metrics is not None else None
+    return {"ok": True, "data": spinout_ml.assess(req.project.model_dump(), metrics)}
 
 
 @router.post("/spinout")

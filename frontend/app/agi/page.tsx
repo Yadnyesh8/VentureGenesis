@@ -1,7 +1,7 @@
 "use client";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
-import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, useAgent } from "@/components/ui";
+import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, useAgent, AiGate } from "@/components/ui";
 import { ResponsiveContainer, AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip } from "recharts";
 import { CHART, axisProps, ANIM } from "@/lib/chartTheme";
 import { InstrumentTooltip } from "@/components/instrument";
@@ -9,8 +9,11 @@ import { InstrumentTooltip } from "@/components/instrument";
 export default function AgiPage() {
   const { ref } = useStore();
   const r = ref();
-  const { data, loading, error } = useAgent(() => api.agi(r), [JSON.stringify(r)], "agi");
-  const d = data?.data;
+  const key = JSON.stringify(r);
+  // Computed exposure loads with the page; the AI narrative waits for View.
+  const { data, loading, error, refetch } = useAgent(() => api.agiExposure(r), [key], "agi_exposure");
+  const ai = useAgent(() => api.agi(r), [key], "agi", { enabled: false });
+  const d = data?.data ? { ...data.data, ...(ai.data?.data ?? {}) } : null;
 
   const curve = (d?.survival_curve || []).map((s: any) => ({
     name: `+${s.year_offset}y`,
@@ -35,7 +38,7 @@ export default function AgiPage() {
         title="AGI Pre-Conditioner"
         desc="Stress-tests the business model against AGI milestones and scores how much defensibility survives."
       />
-      {error && <ErrorBox error={error} />}
+      {error && <ErrorBox error={error} onRetry={refetch} />}
       {loading ? (
         <Loading label="Simulating AGI milestones…" />
       ) : (
@@ -90,6 +93,17 @@ export default function AgiPage() {
                 ))}
               </div>
             </Card>
+
+            {(ai.loading || !ai.data) && (
+              <AiGate
+                title="How it breaks, and what to change"
+                desc="An AI agent explains how each milestone hits your moat and suggests redesigns that hold up."
+                loading={ai.loading}
+                error={ai.error}
+                onView={ai.refetch}
+                className="mb-6"
+              />
+            )}
 
             {d.summary && (
               <Card title="Assessment" className="mb-6">

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 import { useStore } from "@/lib/store";
-import { Card, PageHeader, Pill } from "@/components/ui";
+import { Card, ErrorBox, PageHeader, Pill } from "@/components/ui";
 import AgentPipeline from "@/components/AgentPipeline";
 import { TraceGlyph } from "@/components/instrument";
 
@@ -14,10 +14,16 @@ const ROLE_HEX: Record<string, string> = {
 };
 
 export default function BoardPage() {
-  const { board, analysis, prewarm } = useStore();
+  const { board, analysis, runBoard, hydrated, ready } = useStore();
   const { steps, messages, decision } = board;
   const running = analysis.status === "running";
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Opening this page is the request to see the verdict, so convene if there isn't one.
+  // A failed run stays failed until the founder retries, which avoids burning quota.
+  useEffect(() => {
+    if (hydrated && ready && !board.ran && analysis.status === "idle") runBoard();
+  }, [hydrated, ready, board.ran, analysis.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll the debate as statements stream in.
   useEffect(() => {
@@ -28,15 +34,17 @@ export default function BoardPage() {
     <div>
       <PageHeader
         title="Board of Directors"
-        desc="Your full board — every agent already ran during launch. Re-run any time to refresh the deliberation."
+        desc="Every agent reports, the directors debate, and the chair gives a verdict. This takes a few minutes, and you can use other pages while it runs."
         action={
-          <button className="btn" onClick={prewarm} disabled={running}>
+          <button className="btn" onClick={runBoard} disabled={running}>
             {running ? "Deliberating…" : board.ran ? "Re-run board" : "Convene the Board"}
           </button>
         }
       />
 
-      {steps.length === 0 && !running && (
+      {analysis.status === "error" && <ErrorBox error={analysis.error || "The board could not finish."} onRetry={runBoard} />}
+
+      {steps.length === 0 && !running && analysis.status !== "error" && (
         <Card hover={false}>
           <div className="flex items-start gap-4 py-2">
             <span className="grid place-items-center w-11 h-11 rounded-xl border border-line bg-surface2 shrink-0">

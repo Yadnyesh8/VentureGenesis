@@ -8,14 +8,14 @@ import { CHART } from "@/lib/chartTheme";
 export default function CompetitorPage() {
   const { ref } = useStore();
   const r = ref();
-  const { data, loading, error } = useAgent(() => api.competitor(r), [JSON.stringify(r)], "competitor");
+  const { data, loading, error, refetch } = useAgent(() => api.competitor(r), [JSON.stringify(r)], "competitor");
   const d = data?.data;
   const threat = d?.threat_score ?? 0;
 
   return (
     <div>
       <PageHeader title="Competitor Intelligence" desc="Threat scoring across features, pricing, funding, market position." />
-      {error && <ErrorBox error={error} />}
+      {error && <ErrorBox error={error} onRetry={refetch} />}
       {loading ? <Loading /> : d && (
         <div className="grid lg:grid-cols-2 gap-4">
           <Card title="Threat level">

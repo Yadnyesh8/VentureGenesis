@@ -180,6 +180,27 @@ export function Loading({ label = "Running agents" }: { label?: string }) {
   );
 }
 
+// ---- AI section gate ------------------------------------------------------
+// Holds the AI half of a page until it is asked for. The computed half is already on
+// screen, so the founder decides whether the model call is worth spending.
+export function AiGate({ title, desc, loading, error, onView, className = "" }: {
+  title: string; desc: string; loading: boolean; error: string | null; onView: () => void; className?: string;
+}) {
+  return (
+    <Card title={title} className={className}>
+      {loading ? (
+        <Loading label="Asking the AI agent" />
+      ) : (
+        <>
+          {error && <ErrorBox error={error} />}
+          <p className="text-sm leading-relaxed text-text-mute">{desc}</p>
+          <button type="button" className="btn mt-4" onClick={onView}>{error ? "Try again" : "View"}</button>
+        </>
+      )}
+    </Card>
+  );
+}
+
 // Reserves the real card footprint so nothing jumps when data lands.
 export function SkeletonCards({ count = 3 }: { count?: number }) {
   return (
@@ -195,14 +216,15 @@ export function SkeletonCards({ count = 3 }: { count?: number }) {
   );
 }
 
-export function ErrorBox({ error }: { error: string }) {
+export function ErrorBox({ error, onRetry }: { error: string; onRetry?: () => void }) {
   return (
     <div className="mb-4 rounded-2xl border border-coral/40 p-4" style={{ background: "var(--coral-12)" }}>
       <div className="mb-1 flex items-center gap-2">
         <span className="h-1.5 w-1.5 rounded-full bg-coral" />
-        <span className="text-sm font-semibold text-coral">Fallback engaged</span>
+        <span className="text-sm font-semibold text-coral">Could not load this</span>
       </div>
-      <p className="text-sm text-text-dim">{error}</p>
+      <p className="break-words text-sm text-text-dim">{error}</p>
+      {onRetry && <button type="button" className="btn-ghost mt-3" onClick={onRetry}>Try again</button>}
     </div>
   );
 }

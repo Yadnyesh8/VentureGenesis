@@ -83,9 +83,17 @@ class Settings:
     REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+    # LLM providers. Any with a key set are used, in the order given in core/llm.py.
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    GEMINI_RPM = int(os.getenv("GEMINI_RPM", "15"))
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+    GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    GROQ_RPM = int(os.getenv("GROQ_RPM", "10"))
     OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-    OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemma-2-9b-it:free")
-    # Featherless (OpenAI-compatible). Set LLM_PROVIDER=featherless to make it active.
+    OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free")
+    OPENROUTER_RPM = int(os.getenv("OPENROUTER_RPM", "18"))
+    # Featherless (OpenAI-compatible). Set LLM_PROVIDER=featherless to try it first.
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")
     FEATHERLESS_API_KEY = os.getenv("FEATHERLESS_API_KEY", "")
     FEATHERLESS_MODEL = os.getenv("FEATHERLESS_MODEL", "google/gemma-4-31B-it")

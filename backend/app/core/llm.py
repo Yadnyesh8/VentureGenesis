@@ -1,10 +1,13 @@
-"""LLM client — OpenAI-compatible providers (Featherless / OpenRouter). No mock fallback.
+"""LLM client for OpenAI-compatible providers. No mock fallback.
 
-Every reasoning agent calls a real model through the configured provider. If the key is
-missing or the call fails, an LLMError is raised and surfaced to the caller (the UI shows
-the error) — there is intentionally NO deterministic/mock substitute.
+Every reasoning agent calls a real model. Providers are tried in order and only those
+with a key configured take part, so one free tier running dry moves on to the next:
 
-The active provider is chosen by LLM_PROVIDER (env) or config.json "llm.provider".
+    Gemini -> Groq -> OpenRouter -> Featherless
+
+LLM_PROVIDER (env) or config.json "llm.provider" picks which one goes first. If no key
+is set, or every candidate fails, an LLMError is raised and surfaced to the caller (the
+UI shows the error). There is intentionally NO deterministic/mock substitute.
 """
 from __future__ import annotations
 
@@ -23,104 +26,118 @@ from app.core.config import get_config, get_prompt, settings
 
 logger = logging.getLogger("venturegenesis.llm")
 
-# Self-throttle so multi-agent runs (board/debate fire many calls) stay under provider
-# rate limits. Real work => real time, by design.
-_RATE_LIMIT = int(os.getenv("LLM_RPM", os.getenv("OPENROUTER_RPM", "18")))
 _WINDOW = 60.0
-_calls: deque[float] = deque()
+_calls: dict[str, deque[float]] = {}
 _lock = threading.Lock()
-_MAX_RETRIES = 4
 
 
 class LLMError(RuntimeError):
     pass
 
 
-# Resilience chain for OpenRouter: when the primary is rate-limited or dropped,
-# fall through these in order.
-#
-# Every entry must currently exist on the free tier AND advertise
-# `response_format`, because the OpenRouter path below sets json_mode=True. The
-# previous list had gone stale — four of its five models are no longer served
-# free, so the chain silently collapsed to a single option. Checked against
-# https://openrouter.ai/api/v1/models; re-verify when models are swapped in.
-_OPENROUTER_FALLBACKS = [
-    "nvidia/nemotron-3-super-120b-a12b:free",
-    "openai/gpt-oss-20b:free",
-    "google/gemma-4-31b-it:free",
-]
+_last_good: tuple[str, str] | None = None
+
+_ORDER = ["gemini", "groq", "openrouter", "featherless"]
 
 
-_last_good: str | None = None
+def _all_providers() -> dict[str, dict[str, Any]]:
+    """Every supported provider in one uniform shape.
 
-
-def _provider() -> dict[str, Any]:
-    """Resolve the active provider into a uniform config (key, url, model, headers...)."""
-    cfg = get_config().get("llm", {})
-    name = (settings.LLM_PROVIDER or cfg.get("provider") or "openrouter").lower()
-    if name == "featherless":
-        base = settings.FEATHERLESS_BASE_URL.rstrip("/")
-        return {
-            "name": "featherless",
-            "url": f"{base}/chat/completions",
+    `rpm` is our own throttle, set to the free tier's per-minute cap. `account_quota`
+    says whether a daily limit covers the whole key (OpenRouter) or each model
+    separately (Gemini, Groq), which decides how much of the chain it rules out.
+    `extras` are optional request fields, dropped if a model rejects them.
+    """
+    json_mode = {"response_format": {"type": "json_object"}}
+    # These models think before answering and the thinking counts against
+    # max_tokens, so keep it short or the JSON gets cut off.
+    low_effort = {"reasoning_effort": "low"}
+    feather = settings.FEATHERLESS_BASE_URL.rstrip("/")
+    return {
+        "gemini": {
+            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "key": settings.GEMINI_API_KEY,
+            "key_env": "GEMINI_API_KEY",
+            "models": [settings.GEMINI_MODEL, "gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
+            "headers": {},
+            "extras": {**json_mode, **low_effort},
+            "rpm": settings.GEMINI_RPM,
+            "account_quota": False,
+        },
+        "groq": {
+            "url": "https://api.groq.com/openai/v1/chat/completions",
+            "key": settings.GROQ_API_KEY,
+            "key_env": "GROQ_API_KEY",
+            "models": [settings.GROQ_MODEL, "openai/gpt-oss-20b"],
+            "headers": {},
+            "extras": {**json_mode, **low_effort},
+            "rpm": settings.GROQ_RPM,
+            "account_quota": False,
+        },
+        "openrouter": {
+            "url": "https://openrouter.ai/api/v1/chat/completions",
+            "key": settings.OPENROUTER_API_KEY,
+            "key_env": "OPENROUTER_API_KEY",
+            # openrouter/free routes to whichever free model is currently live, so
+            # this does not go stale when individual ":free" models are withdrawn.
+            "models": [settings.OPENROUTER_MODEL, "openrouter/free"],
+            "headers": {"HTTP-Referer": "http://localhost:3000", "X-Title": "VENTUREGENESIS"},
+            "extras": json_mode,
+            "rpm": settings.OPENROUTER_RPM,
+            "account_quota": True,
+        },
+        "featherless": {
+            "url": f"{feather}/chat/completions",
             "key": settings.FEATHERLESS_API_KEY,
             "key_env": "FEATHERLESS_API_KEY",
-            "model": settings.FEATHERLESS_MODEL or cfg.get("model", ""),
-            "fallbacks": [],
+            "models": [settings.FEATHERLESS_MODEL],
             "headers": {},
-            "json_mode": False,  # Gemma on Featherless doesn't take response_format; we parse tolerantly
-        }
-    return {
-        "name": "openrouter",
-        "url": "https://openrouter.ai/api/v1/chat/completions",
-        "key": settings.OPENROUTER_API_KEY,
-        "key_env": "OPENROUTER_API_KEY",
-        "model": settings.OPENROUTER_MODEL or cfg.get("model", ""),
-        "fallbacks": _OPENROUTER_FALLBACKS,
-        "headers": {"HTTP-Referer": "http://localhost:3000", "X-Title": "VENTUREGENESIS"},
-        "json_mode": True,
+            "extras": {},  # doesn't take response_format; we parse tolerantly
+            "rpm": 18,
+            "account_quota": True,
+        },
     }
 
 
-def _model_chain(provider: dict[str, Any]) -> list[str]:
-    primary = provider["model"]
-    chain: list[str] = []
-    # Prefer the most recently successful model so we don't re-pay for a saturated primary.
-    if _last_good:
-        chain.append(_last_good)
-    if primary and primary not in chain:
-        chain.append(primary)
-    for m in provider["fallbacks"]:
-        if m not in chain:
-            chain.append(m)
+def _providers() -> list[dict[str, Any]]:
+    """Configured providers, preferred one first."""
+    cfg = get_config().get("llm", {})
+    preferred = (settings.LLM_PROVIDER or cfg.get("provider") or "gemini").lower()
+    names = sorted(_ORDER, key=lambda n: n != preferred)
+    table = _all_providers()
+    return [{"name": n, **table[n]} for n in names if table[n]["key"]]
+
+
+def _candidates(providers: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
+    """(provider, model) pairs to try, most recently successful one first."""
+    chain = [(p, m) for p in providers for m in dict.fromkeys(p["models"]) if m]
+    chain.sort(key=lambda c: (c[0]["name"], c[1]) != _last_good)
     return chain
 
 
-def _throttle() -> None:
-    """Block until issuing a request stays under the per-minute budget."""
+def _throttle(provider: dict[str, Any]) -> None:
+    """Block until a request stays under this provider's per-minute budget."""
+    limit = max(1, provider["rpm"])
     while True:
         with _lock:
+            calls = _calls.setdefault(provider["name"], deque())
             now = time.monotonic()
-            while _calls and now - _calls[0] > _WINDOW:
-                _calls.popleft()
-            if len(_calls) < _RATE_LIMIT:
-                _calls.append(now)
+            while calls and now - calls[0] > _WINDOW:
+                calls.popleft()
+            if len(calls) < limit:
+                calls.append(now)
                 return
-            wait = _WINDOW - (now - _calls[0]) + 0.05
-        logger.info("Rate-limit throttle: sleeping %.1fs", wait)
+            wait = _WINDOW - (now - calls[0]) + 0.05
+        logger.info("Rate-limit throttle (%s): sleeping %.1fs", provider["name"], wait)
         time.sleep(max(wait, 0.1))
 
 
-# A 429 has two very different meanings and they need opposite handling.
-#
-# Per-MINUTE: this model is momentarily saturated. Moving to the next model in
-# the chain is exactly right, and the quota frees up seconds later.
-#
-# Per-DAY: the allowance is account-wide, so every model returns the same 429.
-# Walking the chain then costs six attempts plus the _throttle() sleeps between
-# them — observed as ~47s per agent — to arrive at the failure we already knew
-# about on the first response. Treat it as terminal and report it verbatim.
-_DAILY_QUOTA_MARKERS = ("per-day", "per day", "daily limit", "quota exceeded")
+# A per-DAY 429 will not clear by waiting, so that candidate is dropped for good.
+# A per-MINUTE one clears in seconds and is worth a second pass. Providers spell the
+# daily one differently: "free-models-per-day" (OpenRouter), "requests per day" (Groq),
+# "...RequestsPerDayPerProject..." (Gemini). "Quota exceeded" is not a marker: Gemini
+# uses that phrase for its per-minute limit too.
+_DAILY_QUOTA_MARKERS = ("per-day", "per day", "perday", "daily limit")
 
 
 def _is_daily_quota(body: str) -> bool:
@@ -128,12 +145,22 @@ def _is_daily_quota(body: str) -> bool:
     return any(marker in low for marker in _DAILY_QUOTA_MARKERS)
 
 
+def _is_bad_key(status: int, body: str) -> bool:
+    """Gemini answers an invalid key with 400 rather than 401."""
+    return status in (401, 403) or (status == 400 and "api key" in body.lower())
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     """Parse a JSON object out of a model response (tolerant of prose/fences)."""
     text = (text or "").strip()
     text = re.sub(r"```(?:json)?|```", "", text).strip()
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+        # Smaller models sometimes wrap the object in a one-element list.
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+            return parsed[0]
     except Exception:
         match = re.search(r"\{.*\}", text, flags=re.DOTALL)
         if match:
@@ -144,96 +171,122 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise LLMError(f"Model did not return valid JSON: {text[:200]}")
 
 
+# Candidates known to be unusable, as (provider, model) -> (retry after, reason). Shared
+# across calls: a board run makes about 32, and each would otherwise rediscover the same
+# spent quota while waiting on the throttle.
+_benched: dict[tuple[str, str], tuple[float, str]] = {}
+_BENCH_SECONDS = 600.0
+
+
+def _bench(provider: dict[str, Any], models: list[str], reason: str) -> None:
+    until = time.monotonic() + _BENCH_SECONDS
+    for m in models:
+        _benched[(provider["name"], m)] = (until, reason)
+
+
+_MAX_ATTEMPTS = 8  # hard cap so one logical call can't thrash for minutes
+_RETRY_PAUSE = 8.0  # seconds before the second pass, when a per-minute limit was hit
+
+
+def _post(provider: dict[str, Any], payload: dict[str, Any]) -> httpx.Response:
+    _throttle(provider)
+    return httpx.post(
+        provider["url"],
+        json=payload,
+        headers={
+            "Authorization": f"Bearer {provider['key']}",
+            "Content-Type": "application/json",
+            **provider["headers"],
+        },
+        timeout=45,
+    )
+
+
 def complete(prompt: str, *, system: str | None = None, json_mode: bool = True) -> dict[str, Any]:
-    """Run a chat completion via the active provider and return parsed JSON."""
-    provider = _provider()
-    if not provider["key"]:
-        raise LLMError(f"{provider['key_env']} is not configured")
+    """Run a chat completion on the first provider that answers and return parsed JSON."""
+    global _last_good
+    providers = _providers()
+    if not providers:
+        raise LLMError(
+            "No AI provider key is configured. Set GEMINI_API_KEY on the backend "
+            "(free key: https://aistudio.google.com/apikey)."
+        )
 
-    system = system or get_prompt("system_base")
     cfg = get_config().get("llm", {})
-
-    headers = {
-        "Authorization": f"Bearer {provider['key']}",
-        "Content-Type": "application/json",
-        **provider["headers"],
-    }
     messages = [
-        {"role": "system", "content": system},
+        {"role": "system", "content": system or get_prompt("system_base")},
         {"role": "user", "content": prompt},
     ]
-    use_json_mode = json_mode and provider["json_mode"]
 
-    last_err = ""
+    errors: dict[str, str] = {}  # last failure per candidate, for the final message
     attempts = 0
-    max_attempts = 6  # hard cap so one logical call can't thrash for minutes
-    # Two passes over the model chain. A saturated/erroring model is skipped immediately
-    # (we don't burn retries on it) so we reach a working model fast. Every candidate is a
-    # real LLM call — resilience, not a mock substitute.
-    for _pass in range(2):
-        for model in _model_chain(provider):
-            if attempts >= max_attempts:
+    for pass_no in range(2):
+        rate_limited = False
+        for provider, model in _candidates(providers):
+            cand = (provider["name"], model)
+            label = f"{cand[0]}/{model}"
+            until, reason = _benched.get(cand, (0.0, ""))
+            if time.monotonic() < until:
+                errors[label] = reason
+                continue
+            if attempts >= _MAX_ATTEMPTS:
                 break
             attempts += 1
-            _throttle()
             payload = {
                 "model": model,
                 "messages": messages,
                 "temperature": cfg.get("temperature", 0.4),
-                "max_tokens": cfg.get("max_tokens", 1024),
+                "max_tokens": cfg.get("max_tokens", 2048),
             }
-            if use_json_mode:
-                payload["response_format"] = {"type": "json_object"}
+            extras = {k: v for k, v in provider["extras"].items()
+                      if json_mode or k != "response_format"}
             try:
-                resp = httpx.post(provider["url"], json=payload, headers=headers, timeout=45)
-            except Exception as exc:
-                last_err = f"{model}: request failed/slow: {exc}"
-                continue  # slow upstream -> next model
-
-            if resp.status_code == 429 and _is_daily_quota(resp.text):
-                # Terminal for every model on this key — stop, don't walk the chain.
-                raise LLMError(
-                    f"{provider['name']} daily quota exhausted. {resp.text[:200]}"
-                )
-
-            if resp.status_code in (404, 429) or resp.status_code >= 500:
-                last_err = f"{model}: {resp.status_code} {resp.text[:100]}"
-                continue  # saturated/unavailable -> next model immediately
+                resp = _post(provider, {**payload, **extras})
+                if resp.status_code == 400 and extras and not _is_bad_key(400, resp.text):
+                    # Usually a model that rejects an optional field; the prompt asks
+                    # for JSON anyway, so try once more without them.
+                    resp = _post(provider, payload)
+            except httpx.HTTPError as exc:
+                errors[label] = f"request failed/slow: {exc}"
+                continue
 
             if resp.status_code != 200:
-                last_err = f"{model}: {resp.status_code} {resp.text[:120]}"
+                errors[label] = f"{resp.status_code} {resp.text[:160]}"
+                if _is_bad_key(resp.status_code, resp.text):
+                    # Every model behind the key fails the same way.
+                    errors[label] = f"provider rejected the API key ({provider['key_env']})"
+                    _bench(provider, provider["models"], errors[label])
+                elif resp.status_code == 429 and _is_daily_quota(resp.text):
+                    errors[label] = "daily free quota used up"
+                    _bench(provider, provider["models"] if provider["account_quota"] else [model],
+                           errors[label])
+                elif resp.status_code == 429:
+                    rate_limited = True
+                elif resp.status_code == 404:
+                    _bench(provider, [model], errors[label])  # model withdrawn
                 continue
 
             try:
-                data = resp.json()
-            except Exception:
-                last_err = f"{model}: non-JSON HTTP body"
-                continue
-            if "choices" not in data:
-                last_err = f"{model}: {str(data)[:120]}"
-                continue
-            try:
-                text = data["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, TypeError) as exc:
-                raise LLMError(f"Unexpected {provider['name']} response: {str(data)[:200]}") from exc
-            try:
+                text = resp.json()["choices"][0]["message"]["content"]
                 parsed = _extract_json(text)
+            except (ValueError, KeyError, IndexError, TypeError):
+                errors[label] = f"unexpected response: {resp.text[:120]}"
+                continue
             except LLMError as exc:
                 # Models occasionally emit malformed JSON; retry (non-deterministic).
-                last_err = str(exc)
-                logger.info("Bad JSON from %s; retrying", model)
+                errors[label] = str(exc)
                 continue
-            global _last_good
-            _last_good = model
+            _last_good = cand
             return parsed
-        if attempts >= max_attempts:
-            break
+        if pass_no == 0 and rate_limited and attempts < _MAX_ATTEMPTS:
+            time.sleep(_RETRY_PAUSE)
 
-    raise LLMError(f"All models failed after {attempts} attempts ({last_err})")
+    detail = "; ".join(f"{k}: {v}" for k, v in errors.items())
+    raise LLMError(f"No AI model could answer. {detail[:600]}")
 
 
 def mode() -> str:
-    provider = _provider()
-    if provider["key"]:
-        return f"{provider['name']}:{provider['model']}"
+    providers = _providers()
+    if providers:
+        return f"{providers[0]['name']}:{providers[0]['models'][0]}"
     return "unconfigured"

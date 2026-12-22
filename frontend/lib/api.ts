@@ -33,13 +33,20 @@ export type Ref = {
 // by the Next.js dev proxy's idle-socket timeout. Falls back to relative (proxy) if unset.
 const BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 
+// The backend explains failures in `detail` (e.g. "no AI key configured"). Show that
+// to the founder rather than a bare status code.
+async function failure(res: Response, path: string): Promise<Error> {
+  const detail = await res.json().then((b) => b?.detail).catch(() => null);
+  return new Error(typeof detail === "string" ? detail : `${path} failed: ${res.status}`);
+}
+
 async function post<T = any>(path: string, body: any): Promise<T> {
   const res = await fetch(`${BASE}/api${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
+  if (!res.ok) throw await failure(res, path);
   return res.json();
 }
 
@@ -75,7 +82,9 @@ export const api = {
   debate: (ref: Ref) => post("/debate", ref),
   // Frontier agents
   voi: (ref: Ref & { allow_fetch?: boolean }) => post("/voi", ref),
+  agiExposure: (ref: Ref) => post("/agi/exposure", ref), // computed half, no AI call
   agi: (ref: Ref & { moats?: Record<string, number> }) => post("/agi", ref),
+  spinoutAssess: (req: SpinoutReq) => post("/spinout/assess", req), // computed half, no AI call
   spinout: (req: SpinoutReq) => post("/spinout", req),
 };
 
@@ -95,12 +104,14 @@ export type SpinoutProject = {
 export type SpinoutReq = { project: SpinoutProject; metrics?: Metrics; description?: string };
 
 // Generic SSE consumer for our POST streaming endpoints.
-async function streamSSE(path: string, ref: Ref, onEvent: (ev: any) => void) {
+async function streamSSE(path: string, ref: Ref, onEvent: (ev: any) => void, signal?: AbortSignal) {
   const res = await fetch(`${BASE}/api${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(ref),
+    signal,
   });
+  if (!res.ok) throw await failure(res, path);
   if (!res.body) throw new Error("no stream body");
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -130,6 +141,6 @@ export function streamDebate(ref: Ref, onEvent: (ev: any) => void) {
 }
 
 // Stream the full board pipeline (every agent) over SSE.
-export function streamBoard(ref: Ref, onEvent: (ev: any) => void) {
-  return streamSSE("/board/stream", ref, onEvent);
+export function streamBoard(ref: Ref, onEvent: (ev: any) => void, signal?: AbortSignal) {
+  return streamSSE("/board/stream", ref, onEvent, signal);
 }

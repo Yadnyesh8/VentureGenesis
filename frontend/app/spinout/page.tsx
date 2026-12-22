@@ -2,7 +2,7 @@
 import React from "react";
 import { api, type SpinoutProject } from "@/lib/api";
 import { useStore } from "@/lib/store";
-import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, CountUp } from "@/components/ui";
+import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, CountUp, AiGate } from "@/components/ui";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell, LabelList } from "recharts";
 import { CHART, axisProps, ANIM } from "@/lib/chartTheme";
 import { InstrumentTooltip } from "@/components/instrument";
@@ -40,12 +40,19 @@ function recTone(rec: string) {
   return rec === "SPIN_OUT" ? "good" : rec === "KEEP_INTERNAL" ? "brand" : "warn";
 }
 
+const NO_AI = { loading: false, error: null, data: null };
+
 export default function SpinoutPage() {
   const { ref } = useStore();
   const [project, setProject] = React.useState<SpinoutProject>(DEFAULTS);
   const [data, setData] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // The exact inputs behind the numbers on screen, so the AI explains those even if a
+  // slider has moved since.
+  const [assessed, setAssessed] = React.useState<SpinoutProject | null>(null);
+  const [ai, setAi] = React.useState<{ loading: boolean; error: string | null; data: any }>(NO_AI);
+  const aiRun = React.useRef(0);
 
   const set = (field: keyof SpinoutProject, value: number | string) =>
     setProject((p) => ({ ...p, [field]: value }));
@@ -53,9 +60,12 @@ export default function SpinoutPage() {
   const run = async () => {
     setLoading(true);
     setError(null);
+    setAi(NO_AI);
+    aiRun.current++;
     try {
-      const res = await api.spinout({ project, metrics: ref().metrics });
+      const res = await api.spinoutAssess({ project, metrics: ref().metrics });
       setData(res.data);
+      setAssessed(project);
     } catch (e: any) {
       setError(String(e?.message || e));
     } finally {
@@ -63,7 +73,19 @@ export default function SpinoutPage() {
     }
   };
 
-  const d = data;
+  const viewRationale = async () => {
+    if (!assessed) return;
+    const id = ++aiRun.current;
+    setAi({ loading: true, error: null, data: null });
+    try {
+      const res = await api.spinout({ project: assessed, metrics: ref().metrics });
+      if (aiRun.current === id) setAi({ loading: false, error: null, data: res.data });
+    } catch (e: any) {
+      if (aiRun.current === id) setAi({ loading: false, error: String(e?.message || e), data: null });
+    }
+  };
+
+  const d = data ? { ...data, ...(ai.data ?? {}) } : null;
   const evWinner: "spin" | "internal" | null = d
     ? d.ev_spinout >= d.ev_internal
       ? "spin"
@@ -208,7 +230,17 @@ export default function SpinoutPage() {
             </Card>
           )}
 
-          {/* 6. LLM sections */}
+          {/* 6. AI sections, on View */}
+          {!ai.data && (
+            <AiGate
+              title="Rationale"
+              desc="An AI agent explains the recommendation, the risks if it is wrong, and the first 90 days."
+              loading={ai.loading}
+              error={ai.error}
+              onView={viewRationale}
+              className="mb-6"
+            />
+          )}
           {d.rationale && (
             <Card title="Rationale" className="mb-6">
               <p className="text-sm text-muted leading-relaxed whitespace-pre-line">{d.rationale}</p>

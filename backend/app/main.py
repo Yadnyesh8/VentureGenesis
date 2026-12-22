@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
+from app.core.llm import LLMError
 from app.db.database import init_db
 from app.api.routes import analysis, debate, pipeline, system, upload, webhooks
 
@@ -26,6 +28,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(LLMError)
+def _llm_error(_: Request, exc: LLMError):
+    """An unhandled exception becomes a 500 without CORS headers, which the browser
+    reports as an opaque "Failed to fetch". Return the reason instead."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.on_event("startup")

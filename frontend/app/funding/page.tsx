@@ -1,7 +1,7 @@
 "use client";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
-import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, useAgent, ConfidenceMeter } from "@/components/ui";
+import { Card, Metric, Loading, ErrorBox, PageHeader, Pill, fmtPct, useAgent, AiGate, ConfidenceMeter } from "@/components/ui";
 import Gauge from "@/components/Gauge";
 import { gradeColor } from "@/lib/chartTheme";
 
@@ -9,7 +9,7 @@ export default function FundingPage() {
   const { ref } = useStore();
   const r = ref();
   const fund = useAgent(() => api.funding(r), [JSON.stringify(r)], "funding");
-  const invest = useAgent(() => api.strategy(r), [JSON.stringify(r)], "strategy"); // founder strategy recs
+  const invest = useAgent(() => api.strategy(r), [JSON.stringify(r)], "strategy", { enabled: false }); // AI recs, on View
   const d = fund.data?.data;
   const score = d?.investor_score ?? 0;
   // The strategy agent is an LLM; its JSON shape isn't guaranteed, so coerce to an
@@ -33,8 +33,17 @@ export default function FundingPage() {
               </div>
             )}
           </Card>
+          {invest.loading || !invest.data ? (
+            <AiGate
+              title="What investors want to see next"
+              desc="An AI agent reads your numbers and suggests what to fix before you raise."
+              loading={invest.loading}
+              error={invest.error}
+              onView={invest.refetch}
+            />
+          ) : (
           <Card title="What investors want to see next">
-            {invest.loading ? <Loading /> : invest.error ? <ErrorBox error={invest.error} /> : recs.length === 0 ? (
+            {recs.length === 0 ? (
               <div className="text-text-dim text-sm">No recommendations available.</div>
             ) : (
               <ul className="space-y-2">
@@ -47,6 +56,7 @@ export default function FundingPage() {
               </ul>
             )}
           </Card>
+          )}
         </div>
       )}
     </div>

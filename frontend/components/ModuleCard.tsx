@@ -100,8 +100,13 @@ export default function ModuleCard({
         <div className="flex-1" />
 
         <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-          <span className="text-xs text-text-faint">{m.family}</span>
-          <span className="text-sm font-semibold tabular-nums text-text">{m.reading}</span>
+          <span className="min-w-0">
+            <span className="block text-xs text-text-faint">{m.family}</span>
+            <span className="block truncate text-sm font-semibold tabular-nums text-text">{m.reading}</span>
+          </span>
+          <Link href={m.href} className="btn-ghost shrink-0" aria-label={`View ${m.title}`}>
+            View
+          </Link>
         </div>
       </div>
     </article>

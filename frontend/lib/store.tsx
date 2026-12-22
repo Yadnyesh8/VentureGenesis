@@ -7,7 +7,7 @@ import { streamBoard } from "./api";
 const EMPTY: Metrics = {};
 
 // Live board pipeline state, shared across the whole app so it only runs once.
-export type BoardStep = { key: string; label: string; kind: "ml" | "llm"; status: "pending" | "running" | "done" | "error"; ms?: number };
+export type BoardStep = { key: string; label: string; kind: "ml" | "llm"; status: "pending" | "running" | "done" | "error"; ms?: number; note?: string };
 type BoardState = { steps: BoardStep[]; messages: any[]; decision: any; report: any; ran: boolean };
 type Analysis = { status: "idle" | "running" | "done" | "error"; done: number; total: number; current: string; error?: string };
 
@@ -25,10 +25,11 @@ type Store = {
   // shared agent-result cache (keyed by endpoint name; values are {ok, data} like the API)
   cache: Record<string, any>;
   setCache: (key: string, value: any) => void;
-  // board pipeline (runs every agent + debate + verdict once)
+  // board pipeline (every agent + debate + verdict). Costs dozens of AI calls, so it
+  // only starts from the board or report page, never in the background.
   board: BoardState;
   analysis: Analysis;
-  prewarm: () => Promise<void>;
+  runBoard: () => Promise<void>;
 };
 
 const Ctx = createContext<Store | null>(null);
@@ -41,7 +42,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [cache, setCacheState] = useState<Record<string, any>>({});
   const [board, setBoard] = useState<BoardState>(EMPTY_BOARD);
   const [analysis, setAnalysis] = useState<Analysis>(EMPTY_ANALYSIS);
-  const running = useRef(false);
+  const activeRun = useRef<AbortController | null>(null);
 
   useEffect(() => {
     try {
@@ -54,7 +55,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (r) setReady(JSON.parse(r));
       if (id) setStartupId(JSON.parse(id));
       if (c) setCacheState(JSON.parse(c));
-      if (b) { const bs = JSON.parse(b); setBoard(bs); if (bs.ran) setAnalysis((a) => ({ ...a, status: "done" })); }
+      if (b) {
+        const bs = JSON.parse(b);
+        // A saved run without a verdict is one where the AI calls failed. Drop it so
+        // the next visit to the board tries again.
+        if (bs.decision) { setBoard(bs); setAnalysis((a) => ({ ...a, status: "done" })); }
+        else localStorage.removeItem("vg_board");
+      }
     } catch {}
     setHydrated(true);
   }, []);
@@ -71,6 +78,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   };
 
   const resetAnalysis = () => {
+    // Stop a run in progress, or it would write the old profile's results over the new one.
+    activeRun.current?.abort();
+    activeRun.current = null;
     setCacheState({});
     setBoard(EMPTY_BOARD);
     setAnalysis(EMPTY_ANALYSIS);
@@ -104,16 +114,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     description: metrics.description || undefined,
   });
 
-  // Run the full board pipeline ONCE and fan the results out into the per-page cache,
-  // so every downstream page renders instantly instead of starting its own agents.
-  const prewarm = async () => {
-    if (running.current) return;
-    running.current = true;
+  // Run the full board pipeline and fan the results out into the per-page cache, so
+  // agents that already ran for the board don't run again on their own pages.
+  const runBoard = async () => {
+    if (activeRun.current) return;
+    const run = new AbortController();
+    activeRun.current = run;
+    let verdict: any = null;
+    let verdictError = "";
     const r = ref();
     setBoard({ ...EMPTY_BOARD });
     setAnalysis({ status: "running", done: 0, total: 0, current: "Initializing" });
     try {
       await streamBoard(r, (ev) => {
+        if (activeRun.current !== run) return;
         switch (ev.type) {
           case "start":
             setBoard((b) => ({ ...b, steps: ev.steps.map((s: any) => ({ ...s, status: "pending" })) }));
@@ -124,6 +138,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             setAnalysis((a) => ({ ...a, current: ev.label }));
             break;
           case "agent_done":
+            if (ev.key === "board") verdict = ev.result;
             setBoard((b) => ({
               ...b,
               steps: b.steps.map((s) => (s.key === ev.key ? { ...s, status: "done", ms: ev.ms } : s)),
@@ -132,6 +147,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             setAnalysis((a) => ({ ...a, done: a.done + 1 }));
             break;
           case "agent_error":
+            if (ev.key === "board") verdictError = ev.error;
             // Keep ev.error: the stream has always carried the reason, and dropping
             // it left the pipeline showing an anonymous red cross the founder had
             // no way to act on. AgentPipeline renders it under the label.
@@ -143,7 +159,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             break;
           case "complete": {
             const report = ev.report || {};
-            const decision = ev.decision ?? null;
             const wrap = (data: any) => ({ ok: true, data });
             const derived: Record<string, any> = {};
             const map: [string, any][] = [
@@ -162,25 +177,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               try { localStorage.setItem("vg_cache", JSON.stringify(next)); } catch {}
               return next;
             });
-            setBoard((b) => {
-              const finished = { ...b, report, decision: decision ?? b.decision, ran: true };
+            // No verdict means the AI calls failed: keep the steps on screen, but don't
+            // save it or treat it as a finished run.
+            if (verdict) setBoard((b) => {
+              const finished = { ...b, report, decision: verdict, ran: true };
               try { localStorage.setItem("vg_board", JSON.stringify(finished)); } catch {}
               return finished;
             });
             break;
           }
         }
-      });
+      }, run.signal);
+      if (activeRun.current !== run) return;
+      if (!verdict) throw new Error(verdictError || "The connection dropped before the board reached a verdict.");
       setAnalysis((a) => ({ ...a, status: "done", current: "Complete" }));
     } catch (e: any) {
+      if (activeRun.current !== run) return; // superseded by a new profile
       setAnalysis((a) => ({ ...a, status: "error", error: String(e?.message || e) }));
     } finally {
-      running.current = false;
+      if (activeRun.current === run) activeRun.current = null;
     }
   };
 
   return (
-    <Ctx.Provider value={{ metrics, ready, setProfile, clearProfile, startupId, ref, hydrated, cache, setCache, board, analysis, prewarm }}>
+    <Ctx.Provider value={{ metrics, ready, setProfile, clearProfile, startupId, ref, hydrated, cache, setCache, board, analysis, runBoard }}>
       {children}
     </Ctx.Provider>
   );

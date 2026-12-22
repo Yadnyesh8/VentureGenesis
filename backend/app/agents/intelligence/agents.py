@@ -1,6 +1,6 @@
 """Agent Intelligence Layer (Phase 5) — real LLM reasoning, no mock fallback.
 
-Six reasoning agents, each backed by a live OpenRouter model:
+Six reasoning agents, each backed by a live model (see core/llm.py):
   - Root Cause Analysis (consumes SHAP values)
   - Founder Strategy
   - Investor (VC Partner)

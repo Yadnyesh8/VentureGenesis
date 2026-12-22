@@ -23,7 +23,7 @@ Enter your startup metrics once and instantly get:
 
 **ML / Forecasting** — scikit-learn, XGBoost, LightGBM, CatBoost, Facebook Prophet, SHAP
 
-**LLM / Agents** — Anthropic Claude, OpenRouter, LangChain, LangGraph
+**LLM / Agents** — Google Gemini (free tier), with Groq and OpenRouter as fallbacks, LangChain, LangGraph
 
 **Auth** — Clerk (Google OAuth + email/password)
 
@@ -35,7 +35,7 @@ Enter your startup metrics once and instantly get:
 
 1. Sign up / sign in (Google OAuth = 1 click)
 2. Fill startup profile — 3 required fields, everything else optional
-3. Launch board
+3. See every computed score at once, then open an AI agent when you want its view
 
 ## Running locally
 
@@ -59,7 +59,17 @@ Run a side on its own with `npm run dev:backend` or `npm run dev:frontend`.
 ### Environment
 
 Copy `.env.example` to `.env` for the backend. The reasoning agents need
-`OPENROUTER_API_KEY`; `DATABASE_URL` is optional and falls back to SQLite.
+`GEMINI_API_KEY`, which is free at https://aistudio.google.com/apikey. `GROQ_API_KEY` and
+`OPENROUTER_API_KEY` are optional fallbacks. `DATABASE_URL` is optional and falls back to
+SQLite.
+
+The computed scores (failure, forecast, funding, health, AGI exposure, value of
+information) load as soon as the dashboard opens and use no AI quota. AI agents run only
+when their page is opened or their View button is pressed. A full board run makes about
+32 AI calls, so on the free tier it takes a few minutes.
+
+Google may use free tier prompts to improve its products. Use a paid key if founders'
+figures must stay private.
 
 Clerk keys go in `frontend/.env.local`:
 

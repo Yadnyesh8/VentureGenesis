@@ -1,9 +1,8 @@
 {
   "llm": {
-    "provider": "openrouter",
-    "model": "nvidia/nemotron-3-super-120b-a12b:free",
+    "provider": "gemini",
     "temperature": 0.4,
-    "max_tokens": 1024
+    "max_tokens": 2048
   },
   "idea_validation": {
     "max_rounds": 2,

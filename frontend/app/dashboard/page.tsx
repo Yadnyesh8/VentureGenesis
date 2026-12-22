@@ -33,7 +33,7 @@ const NO_PINS: string[] = [];
 function extractSeries(payload: any): number[] | null {
   const d = payload?.data ?? payload;
   if (!d) return null;
-  for (const key of ["forecast", "predictions", "yhat", "series", "values", "revenue_forecast"]) {
+  for (const key of ["projection", "forecast", "predictions", "yhat", "series", "values", "revenue_forecast"]) {
     const v = d[key];
     if (Array.isArray(v) && v.length > 1) {
       const nums = v
@@ -47,7 +47,7 @@ function extractSeries(payload: any): number[] | null {
 
 export default function Dashboard() {
   const router = useRouter();
-  const { ref, metrics, hydrated, ready, board } = useStore();
+  const { ref, metrics, hydrated, ready, board, analysis, cache } = useStore();
 
   const [query, setQuery] = useState("");
   const [family, setFamily] = useState<Family>("All");
@@ -92,15 +92,30 @@ export default function Dashboard() {
 
   const r = ref();
   const key = JSON.stringify(r);
+  // Only the computed models run here. None of these calls an AI provider, and each
+  // figure appears as soon as its own request returns.
   const health = useAgent(() => api.health(r), [key], "health");
   const failure = useAgent(() => api.failure(r), [key], "failure");
   const funding = useAgent(() => api.funding(r), [key], "funding");
   const forecast = useAgent(() => api.forecast(r), [key], "forecast");
+  const voi = useAgent(() => api.voi(r), [key], "voi");
+  const exposure = useAgent(() => api.agiExposure(r), [key], "agi_exposure");
 
   const hs = health.data?.data?.health_score ?? null;
   const f12 = failure.data?.data?.failure_12m ?? null;
   const fp = funding.data?.data?.funding_probability ?? null;
   const series = extractSeries(forecast.data);
+
+  const topUnknown: string | null = voi.data?.data?.top_unknown ?? null;
+  const resistance: number | null = exposure.data?.data?.resistance_score ?? null;
+
+  // AI agents never start from here. These read results saved by an earlier View.
+  const threat: number | null = cache.competitor?.data?.threat_score ?? null;
+  const opportunity: number | null = cache.market?.data?.opportunity_score ?? null;
+  const ideaScore: number | null = cache.idea?.data?.viability_score ?? null;
+  const verdict: string | null = board.decision?.board_decision ?? null;
+  const boardRunning = analysis.status === "running";
+  const boardFailed = analysis.status === "error";
 
   const boardDone = board.steps.filter((s) => s.status === "done").length;
   const boardTotal = board.steps.length;
@@ -202,11 +217,11 @@ export default function Dashboard() {
         blurb: "Chairperson, investor, strategist, risk analyst and scout debate to a decision.",
         engine: "Multi-agent",
         family: "Agents",
-        verdict: board.ran ? { label: "Complete", tone: "info" } : boardTotal > 0 ? { label: "Running", tone: "warn" } : { label: "Not run", tone: "idle" },
-        reading: boardTotal > 0 ? `${boardDone} / ${boardTotal}` : "—",
+        verdict: boardRunning ? { label: "Running", tone: "warn" } : boardFailed ? { label: "Failed", tone: "bad" } : board.ran ? { label: "Complete", tone: "info" } : { label: "On view", tone: "idle" },
+        reading: !boardRunning && verdict ? verdict : boardTotal > 0 ? `${boardDone} / ${boardTotal}` : "—",
         visual: boardTotal > 0
           ? { kind: "pipeline", done: boardDone, total: boardTotal, label: "Agents completed", tone: "var(--aqua)" }
-          : idle("council", "Convene to run"),
+          : idle("council", "View to convene"),
       },
       {
         href: "/idea",
@@ -214,9 +229,9 @@ export default function Dashboard() {
         blurb: "Checks the idea itself: what already exists like it, and whether it holds up.",
         engine: "Analyse / review loop",
         family: "Agents",
-        verdict: hasIdea ? { label: "Ready to run", tone: "info" } : { label: "Needs your idea", tone: "idle" },
-        reading: "—",
-        visual: idle("prism", hasIdea ? "Open to run" : "Add an idea summary"),
+        verdict: ideaScore != null ? { label: "Complete", tone: "info" } : hasIdea ? { label: "On view", tone: "idle" } : { label: "Needs your idea", tone: "idle" },
+        reading: ideaScore != null ? `${Math.round(ideaScore)} / 100` : "—",
+        visual: idle("prism", hasIdea ? "View to run" : "Add an idea summary"),
       },
       {
         href: "/competitor",
@@ -224,9 +239,9 @@ export default function Dashboard() {
         blurb: "Maps the competitive set and where this position is defensible.",
         engine: "Reasoning agent",
         family: "Agents",
-        verdict: { label: "Not run", tone: "idle" },
-        reading: "—",
-        visual: idle("compass", "Open to run"),
+        verdict: threat != null ? { label: "Complete", tone: "info" } : { label: "On view", tone: "idle" },
+        reading: threat != null ? `Threat ${Math.round(threat)}` : "—",
+        visual: idle("compass", threat != null ? "Analysis ready" : "View to run"),
       },
       {
         href: "/market",
@@ -234,9 +249,9 @@ export default function Dashboard() {
         blurb: "Sizes the reachable market and the segments worth pursuing first.",
         engine: "Reasoning agent",
         family: "Agents",
-        verdict: { label: "Not run", tone: "idle" },
-        reading: "—",
-        visual: idle("field", "Open to run"),
+        verdict: opportunity != null ? { label: "Complete", tone: "info" } : { label: "On view", tone: "idle" },
+        reading: opportunity != null ? `Score ${Math.round(opportunity)}` : "—",
+        visual: idle("field", opportunity != null ? "Analysis ready" : "View to run"),
       },
       {
         href: "/simulation",
@@ -258,7 +273,7 @@ export default function Dashboard() {
         family: "Workspace",
         verdict: { label: "On demand", tone: "idle" },
         reading: "—",
-        visual: idle("doc", "Generate on open"),
+        visual: idle("doc", "Open to generate"),
       },
       {
         href: "/uncertainty",
@@ -266,9 +281,9 @@ export default function Dashboard() {
         blurb: "Ranks what you don't know by what it would be worth to find out.",
         engine: "Value of information",
         family: "Frontier",
-        verdict: { label: "Not run", tone: "idle" },
-        reading: "—",
-        visual: idle("horizon", "Open to run"),
+        verdict: topUnknown ? { label: "Ranked", tone: "info" } : voi.loading ? { label: "Computing", tone: "idle" } : { label: "No result", tone: "idle" },
+        reading: topUnknown ? topUnknown.replace(/_/g, " ") : "—",
+        visual: idle("horizon", topUnknown ? "Top unknown found" : "Awaiting computation"),
       },
       {
         href: "/agi",
@@ -276,9 +291,14 @@ export default function Dashboard() {
         blurb: "Scores disruption exposure across capability milestones and proposes redesigns.",
         engine: "Stress test",
         family: "Frontier",
-        verdict: { label: "Not run", tone: "idle" },
-        reading: "—",
-        visual: idle("horizon", "Open to run"),
+        verdict: resistance == null ? { label: "Computing", tone: "idle" }
+          : resistance >= 0.5 ? { label: "Resistant", tone: "good" }
+          : resistance >= 0.25 ? { label: "Exposed", tone: "warn" }
+          : { label: "Fragile", tone: "bad" },
+        reading: resistance == null ? "—" : fmtPct(resistance),
+        visual: resistance == null
+          ? idle("horizon", "Awaiting computation")
+          : { kind: "ring", value: resistance * 100, max: 100, label: "AGI resistance", tone: resistance >= 0.5 ? "var(--signal)" : resistance >= 0.25 ? "var(--amber)" : "var(--coral)" },
       },
       {
         href: "/spinout",
@@ -291,7 +311,8 @@ export default function Dashboard() {
         visual: idle("split", "Open to run"),
       },
     ];
-  }, [hs, f12, fp, series, board.ran, boardDone, boardTotal, metrics.runway, runwaySeries, hasIdea]);
+  }, [hs, f12, fp, series, board.ran, boardDone, boardTotal, metrics.runway, runwaySeries, hasIdea,
+    verdict, boardRunning, boardFailed, ideaScore, threat, opportunity, topUnknown, voi.loading, resistance]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();

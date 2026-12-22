@@ -9,7 +9,7 @@ import { StoreProvider } from "@/lib/store";
 // are the real ones in pipeline.py STEPS: 4 `ml` steps, 9 `llm`.
 const TAGLINE = "AI-native startup intelligence";
 const DESCRIPTION =
-  "AI-native startup intelligence. Enter your numbers once: four trained models and nine reasoning agents run in a single pass and hand back one board verdict.";
+  "AI-native startup intelligence. Enter your numbers once: four trained models score you right away, and nine reasoning agents hand back one board verdict when you ask for it.";
 
 // Absolute URLs are required by every unfurler; a relative og:image is dropped.
 //
