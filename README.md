@@ -23,7 +23,7 @@ Enter your startup metrics once and instantly get:
 
 **ML / Forecasting** — scikit-learn, XGBoost, LightGBM, CatBoost, Facebook Prophet, SHAP
 
-**LLM / Agents** — Google Gemini (free tier), with Groq and OpenRouter as fallbacks, LangChain, LangGraph
+**LLM / Agents** — Groq (free tier), with OpenRouter and Gemini as fallbacks, LangChain, LangGraph
 
 **Auth** — Clerk (Google OAuth + email/password)
 
@@ -59,17 +59,18 @@ Run a side on its own with `npm run dev:backend` or `npm run dev:frontend`.
 ### Environment
 
 Copy `.env.example` to `.env` for the backend. The reasoning agents need
-`GEMINI_API_KEY`, which is free at https://aistudio.google.com/apikey. `GROQ_API_KEY` and
-`OPENROUTER_API_KEY` are optional fallbacks. `DATABASE_URL` is optional and falls back to
+`GROQ_API_KEY`, which is free at https://console.groq.com/keys. `OPENROUTER_API_KEY` and
+`GEMINI_API_KEY` are optional fallbacks. `DATABASE_URL` is optional and falls back to
 SQLite.
 
 The computed scores (failure, forecast, funding, health, AGI exposure, value of
 information) load as soon as the dashboard opens and use no AI quota. AI agents run only
 when their page is opened or their View button is pressed. A full board run makes about
-32 AI calls, so on the free tier it takes a few minutes.
+32 AI calls and takes a minute or two. A free Groq key covers roughly nine runs a day.
 
-Google may use free tier prompts to improve its products. Use a paid key if founders'
-figures must stay private.
+Free tiers may log prompts or use them for training: Google says so for free Gemini keys, and
+OpenRouter's free models depend on the host. Check the terms if founders' figures must stay
+private.
 
 Clerk keys go in `frontend/.env.local`:
 

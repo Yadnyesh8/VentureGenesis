@@ -35,14 +35,14 @@ services:
       # Which provider goes first. Any other provider with a key set is a fallback.
       # See backend/app/core/llm.py for models and order.
       - key: LLM_PROVIDER
-        value: gemini
+        value: groq
       # Set keys in the Render dashboard; they are declared here so a blueprint
       # re-sync preserves them rather than dropping dashboard-only values.
-      # Free key: https://aistudio.google.com/apikey
-      - key: GEMINI_API_KEY
-        sync: false
-      # Optional fallbacks.
+      # Free key: https://console.groq.com/keys
       - key: GROQ_API_KEY
+        sync: false
+      # Fallbacks, used when set.
+      - key: GEMINI_API_KEY
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false

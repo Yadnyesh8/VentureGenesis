@@ -34,7 +34,7 @@ export default function ReportPage() {
       <div className="no-print">
         <PageHeader
           title="Executive Report"
-          desc="Compiled from your board analysis. If the board has not met yet, generating the report convenes it, which takes a few minutes."
+          desc="Compiled from your board analysis. If the board has not met yet, generating the report convenes it, which takes a minute or two."
           action={
             <div className="flex gap-2">
               <button className="btn" onClick={runBoard} disabled={running}>{running ? "Compiling…" : report ? "Re-run" : "Generate report"}</button>

@@ -3,7 +3,7 @@
 Every reasoning agent calls a real model. Providers are tried in order and only those
 with a key configured take part, so one free tier running dry moves on to the next:
 
-    Gemini -> Groq -> OpenRouter -> Featherless
+    Groq -> OpenRouter -> Gemini -> Featherless
 
 LLM_PROVIDER (env) or config.json "llm.provider" picks which one goes first. If no key
 is set, or every candidate fails, an LLMError is raised and surfaced to the caller (the
@@ -27,7 +27,7 @@ from app.core.config import get_config, get_prompt, settings
 logger = logging.getLogger("venturegenesis.llm")
 
 _WINDOW = 60.0
-_calls: dict[str, deque[float]] = {}
+_calls: dict[Any, deque[float]] = {}
 _lock = threading.Lock()
 
 
@@ -37,15 +37,15 @@ class LLMError(RuntimeError):
 
 _last_good: tuple[str, str] | None = None
 
-_ORDER = ["gemini", "groq", "openrouter", "featherless"]
+_ORDER = ["groq", "openrouter", "gemini", "featherless"]
 
 
 def _all_providers() -> dict[str, dict[str, Any]]:
     """Every supported provider in one uniform shape.
 
     `rpm` is our own throttle, set to the free tier's per-minute cap. `account_quota`
-    says whether a daily limit covers the whole key (OpenRouter) or each model
-    separately (Gemini, Groq), which decides how much of the chain it rules out.
+    says whether limits cover the whole key (OpenRouter) or each model separately
+    (Gemini, Groq), for both the throttle and a spent daily quota.
     `extras` are optional request fields, dropped if a model rejects them.
     """
     json_mode = {"response_format": {"type": "json_object"}}
@@ -68,7 +68,9 @@ def _all_providers() -> dict[str, dict[str, Any]]:
             "url": "https://api.groq.com/openai/v1/chat/completions",
             "key": settings.GROQ_API_KEY,
             "key_env": "GROQ_API_KEY",
-            "models": [settings.GROQ_MODEL, "openai/gpt-oss-20b"],
+            # The free plan gives each model its own daily and per-minute allowance, so
+            # three models is three times the budget.
+            "models": [settings.GROQ_MODEL, "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
             "headers": {},
             "extras": {**json_mode, **low_effort},
             "rpm": settings.GROQ_RPM,
@@ -102,34 +104,41 @@ def _all_providers() -> dict[str, dict[str, Any]]:
 def _providers() -> list[dict[str, Any]]:
     """Configured providers, preferred one first."""
     cfg = get_config().get("llm", {})
-    preferred = (settings.LLM_PROVIDER or cfg.get("provider") or "gemini").lower()
+    preferred = (settings.LLM_PROVIDER or cfg.get("provider") or "groq").lower()
     names = sorted(_ORDER, key=lambda n: n != preferred)
     table = _all_providers()
     return [{"name": n, **table[n]} for n in names if table[n]["key"]]
 
 
 def _candidates(providers: list[dict[str, Any]]) -> list[tuple[dict[str, Any], str]]:
-    """(provider, model) pairs to try, most recently successful one first."""
+    """(provider, model) pairs to try. Ones with room in their per-minute budget come
+    first, so a full one is only waited on when there is nowhere else to go. Among
+    those, the most recently successful leads."""
     chain = [(p, m) for p in providers for m in dict.fromkeys(p["models"]) if m]
-    chain.sort(key=lambda c: (c[0]["name"], c[1]) != _last_good)
+    chain.sort(key=lambda c: (_wait(*c) > 0, (c[0]["name"], c[1]) != _last_good))
     return chain
 
 
-def _throttle(provider: dict[str, Any]) -> None:
-    """Block until a request stays under this provider's per-minute budget."""
-    limit = max(1, provider["rpm"])
-    while True:
-        with _lock:
-            calls = _calls.setdefault(provider["name"], deque())
-            now = time.monotonic()
-            while calls and now - calls[0] > _WINDOW:
-                calls.popleft()
-            if len(calls) < limit:
-                calls.append(now)
-                return
-            wait = _WINDOW - (now - calls[0]) + 0.05
-        logger.info("Rate-limit throttle (%s): sleeping %.1fs", provider["name"], wait)
-        time.sleep(max(wait, 0.1))
+def _wait(provider: dict[str, Any], model: str, *, claim: bool = False) -> float:
+    """Seconds until a request fits the per-minute budget; 0 means now. With `claim`,
+    a free slot is taken."""
+    key = provider["name"] if provider["account_quota"] else (provider["name"], model)
+    with _lock:
+        calls = _calls.setdefault(key, deque())
+        now = time.monotonic()
+        while calls and now - calls[0] > _WINDOW:
+            calls.popleft()
+        if len(calls) >= max(1, provider["rpm"]):
+            return _WINDOW - (now - calls[0]) + 0.05
+        if claim:
+            calls.append(now)
+        return 0.0
+
+
+def _throttle(provider: dict[str, Any], model: str) -> None:
+    while (wait := _wait(provider, model, claim=True)) > 0:
+        logger.info("Rate-limit throttle (%s/%s): sleeping %.1fs", provider["name"], model, wait)
+        time.sleep(wait)
 
 
 # A per-DAY 429 will not clear by waiting, so that candidate is dropped for good.
@@ -178,18 +187,27 @@ _benched: dict[tuple[str, str], tuple[float, str]] = {}
 _BENCH_SECONDS = 600.0
 
 
-def _bench(provider: dict[str, Any], models: list[str], reason: str) -> None:
-    until = time.monotonic() + _BENCH_SECONDS
+def _bench(provider: dict[str, Any], models: list[str], reason: str,
+           seconds: float = _BENCH_SECONDS) -> None:
+    until = time.monotonic() + seconds
     for m in models:
         _benched[(provider["name"], m)] = (until, reason)
 
 
 _MAX_ATTEMPTS = 8  # hard cap so one logical call can't thrash for minutes
-_RETRY_PAUSE = 8.0  # seconds before the second pass, when a per-minute limit was hit
+_RETRY_PAUSE = 8.0  # wait after a per-minute limit when the provider doesn't say how long
+_MAX_PAUSE = 30.0
+
+
+def _retry_after(resp: httpx.Response) -> float:
+    try:
+        return max(0.5, float(resp.headers["retry-after"]))
+    except (KeyError, ValueError):
+        return _RETRY_PAUSE
 
 
 def _post(provider: dict[str, Any], payload: dict[str, Any]) -> httpx.Response:
-    _throttle(provider)
+    _throttle(provider, payload["model"])
     return httpx.post(
         provider["url"],
         json=payload,
@@ -208,8 +226,8 @@ def complete(prompt: str, *, system: str | None = None, json_mode: bool = True) 
     providers = _providers()
     if not providers:
         raise LLMError(
-            "No AI provider key is configured. Set GEMINI_API_KEY on the backend "
-            "(free key: https://aistudio.google.com/apikey)."
+            "No AI provider key is configured. Set GROQ_API_KEY on the backend "
+            "(free key: https://console.groq.com/keys)."
         )
 
     cfg = get_config().get("llm", {})
@@ -221,13 +239,14 @@ def complete(prompt: str, *, system: str | None = None, json_mode: bool = True) 
     errors: dict[str, str] = {}  # last failure per candidate, for the final message
     attempts = 0
     for pass_no in range(2):
-        rate_limited = False
+        pauses: list[float] = []  # how long until each rate-limited candidate frees up
         for provider, model in _candidates(providers):
             cand = (provider["name"], model)
             label = f"{cand[0]}/{model}"
             until, reason = _benched.get(cand, (0.0, ""))
             if time.monotonic() < until:
                 errors[label] = reason
+                pauses.append(until - time.monotonic())
                 continue
             if attempts >= _MAX_ATTEMPTS:
                 break
@@ -261,7 +280,8 @@ def complete(prompt: str, *, system: str | None = None, json_mode: bool = True) 
                     _bench(provider, provider["models"] if provider["account_quota"] else [model],
                            errors[label])
                 elif resp.status_code == 429:
-                    rate_limited = True
+                    pauses.append(_retry_after(resp))
+                    _bench(provider, [model], "rate limited, try again in a minute", pauses[-1])
                 elif resp.status_code == 404:
                     _bench(provider, [model], errors[label])  # model withdrawn
                 continue
@@ -278,8 +298,9 @@ def complete(prompt: str, *, system: str | None = None, json_mode: bool = True) 
                 continue
             _last_good = cand
             return parsed
-        if pass_no == 0 and rate_limited and attempts < _MAX_ATTEMPTS:
-            time.sleep(_RETRY_PAUSE)
+        # Nothing answered. If a rate limit clears soon, wait it out and go again.
+        if pass_no == 0 and pauses and min(pauses) <= _MAX_PAUSE:
+            time.sleep(min(pauses) + 0.1)
 
     detail = "; ".join(f"{k}: {v}" for k, v in errors.items())
     raise LLMError(f"No AI model could answer. {detail[:600]}")

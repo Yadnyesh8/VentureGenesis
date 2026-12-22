@@ -18,8 +18,12 @@ def calls(monkeypatch):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
     monkeypatch.setattr(llm, "_last_good", None)
     monkeypatch.setattr(llm, "_benched", {})
-    monkeypatch.setattr(llm, "_throttle", lambda provider: None)
-    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm, "_throttle", lambda provider, model: None)
+    # Sleeping moves the clock instead of waiting.
+    clock = [1000.0]
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(llm.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(llm, "_calls", {})
     return []
 
 
@@ -77,6 +81,25 @@ def test_per_minute_limit_gets_a_second_pass(monkeypatch, calls):
     assert llm.complete("x") == {"a": 1}
 
 
+def test_a_full_model_is_skipped_while_another_has_room(monkeypatch, calls):
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "k")
+    monkeypatch.setattr(settings, "GROQ_RPM", 1)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    for name in ("_benched", "_calls"):
+        monkeypatch.setattr(llm, name, {})
+    monkeypatch.setattr(llm, "_last_good", None)
+
+    def no_sleep(s):
+        raise AssertionError("slept while a model was free")
+
+    monkeypatch.setattr(llm.time, "sleep", no_sleep)
+    _serve(monkeypatch, calls, lambda u, j: (200, OK))
+    for _ in range(3):
+        llm.complete("x")
+    assert len({c["model"] for c in calls}) == 3
+
+
 def test_rejected_optional_fields_are_dropped(monkeypatch, calls):
     _serve(monkeypatch, calls, lambda u, j: (400, {}) if "response_format" in j else (200, OK))
     assert llm.complete("x") == {"a": 1}
@@ -94,7 +117,7 @@ def test_bad_key_is_not_retried_across_models(monkeypatch, calls):
 def test_no_key_says_what_to_set(monkeypatch, calls):
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
-    with pytest.raises(llm.LLMError, match="GEMINI_API_KEY"):
+    with pytest.raises(llm.LLMError, match="GROQ_API_KEY"):
         llm.complete("x")
 
 

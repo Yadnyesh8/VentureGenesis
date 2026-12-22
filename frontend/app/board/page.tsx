@@ -34,7 +34,7 @@ export default function BoardPage() {
     <div>
       <PageHeader
         title="Board of Directors"
-        desc="Every agent reports, the directors debate, and the chair gives a verdict. This takes a few minutes, and you can use other pages while it runs."
+        desc="Every agent reports, the directors debate, and the chair gives a verdict. This takes a minute or two, and you can use other pages while it runs."
         action={
           <button className="btn" onClick={runBoard} disabled={running}>
             {running ? "Deliberating…" : board.ran ? "Re-run board" : "Convene the Board"}
